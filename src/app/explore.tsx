@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
+  Animated,
+  Easing,
   Modal,
   Pressable,
   ScrollView,
@@ -10,52 +12,57 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-type DataCategory = 'Identidad' | 'Finanzas' | 'Contacto' | 'Accesos';
-type DataItem = {
-  id: string;
-  category: DataCategory;
-  title: string;
-  value: string;
-};
+import { AppColors, type ThemeColors } from '@/constants/theme';
+import { useAppTheme } from '@/contexts/app-theme-context';
+import {
+  useDataItems,
+  type DataCategory,
+  type DataFilter,
+  type DataItem,
+} from '@/contexts/data-context';
+import { useScreenEntranceAnimation } from '@/hooks/use-screen-entrance-animation';
 
-const categories = ['Todos', 'Identidad', 'Finanzas', 'Contacto', 'Accesos'] as const;
-const editCategories: DataCategory[] = ['Identidad', 'Finanzas', 'Contacto', 'Accesos'];
-const ink = '#142B3A';
-const muted = '#71808B';
-const green = '#137C70';
-const paper = '#F5F7F6';
-
-const initialItems: DataItem[] = [
-  { id: 'curp', category: 'Identidad', title: 'CURP', value: 'RIVA••••••HDF' },
-  { id: 'rfc', category: 'Identidad', title: 'RFC', value: 'RIVA••••••X08' },
-  { id: 'clabe', category: 'Finanzas', title: 'CLABE interbancaria', value: '•••• •••• •••• 4821' },
-  { id: 'email', category: 'Contacto', title: 'Correo electrónico', value: 'alex.r•••@correo.com' },
-  { id: 'phone', category: 'Contacto', title: 'Teléfono', value: '+52 55 •••• 2048' },
-  { id: 'home', category: 'Accesos', title: 'Casa · Puerta principal', value: 'Acceso guardado' },
-  { id: 'car', category: 'Accesos', title: 'Vehículo · Auto', value: 'Acceso guardado' },
+const categories = ['Todos', 'Identidad', 'Finanzas', 'Contacto', 'Accesos', 'Correos'] as const;
+const editCategories: DataCategory[] = [
+  'Identidad',
+  'Finanzas',
+  'Contacto',
+  'Accesos',
+  'Correos',
 ];
 
 export default function DataScreen() {
-  const [items, setItems] = useState(initialItems);
-  const [activeFilter, setActiveFilter] = useState<(typeof categories)[number]>('Todos');
+  const { colorScheme } = useAppTheme();
+  const colors = AppColors[colorScheme];
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  const screenEntranceStyle = useScreenEntranceAnimation();
+  const { items, setItems, activeCategory, setActiveCategory } = useDataItems();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [itemToDelete, setItemToDelete] = useState<DataItem | null>(null);
   const [title, setTitle] = useState('');
   const [value, setValue] = useState('');
+  const [bank, setBank] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [category, setCategory] = useState<DataCategory>('Identidad');
+  const [filterProgress] = useState(() => new Animated.Value(1));
 
   const visibleItems = useMemo(
     () =>
-      activeFilter === 'Todos'
+      activeCategory === 'Todos'
         ? items
-        : items.filter((item) => item.category === activeFilter),
-    [activeFilter, items],
+        : items.filter((item) => item.category === activeCategory),
+    [activeCategory, items],
   );
 
   function openNewItem() {
     setEditingId(null);
     setTitle('');
     setValue('');
+    setBank('');
+    setPassword('');
+    setPasswordVisible(false);
     setCategory('Identidad');
     setModalOpen(true);
   }
@@ -64,42 +71,108 @@ export default function DataScreen() {
     setEditingId(item.id);
     setTitle(item.title);
     setValue(item.value);
+    setBank(item.bank ?? '');
+    setPassword(item.password ?? '');
+    setPasswordVisible(false);
     setCategory(item.category);
     setModalOpen(true);
+  }
+
+  function requestDeleteItem() {
+    const item = items.find((current) => current.id === editingId);
+    if (!item) return;
+
+    setItemToDelete(item);
+    setPasswordVisible(false);
+    setModalOpen(false);
+  }
+
+  function cancelDeleteItem() {
+    setItemToDelete(null);
+    setModalOpen(true);
+  }
+
+  function confirmDeleteItem() {
+    if (!itemToDelete) return;
+
+    setItems((current) => current.filter((item) => item.id !== itemToDelete.id));
+    setItemToDelete(null);
   }
 
   function saveItem() {
     const cleanTitle = title.trim();
     const cleanValue = value.trim();
-    if (!cleanTitle || !cleanValue) return;
+    const cleanBank = bank.trim();
+    const cleanPassword = password.trim();
+    if (
+      !cleanTitle ||
+      !cleanValue ||
+      (category === 'Finanzas' && !cleanBank) ||
+      (category === 'Correos' && !cleanPassword)
+    ) {
+      return;
+    }
 
     if (editingId) {
       setItems((current) =>
         current.map((item) =>
           item.id === editingId
-            ? { ...item, title: cleanTitle, value: cleanValue, category }
+            ? {
+                ...item,
+                title: cleanTitle,
+                value: cleanValue,
+                category,
+                bank: category === 'Finanzas' ? cleanBank : undefined,
+                password: category === 'Correos' ? cleanPassword : undefined,
+              }
             : item,
         ),
       );
     } else {
       setItems((current) => [
-        { id: `${Date.now()}`, category, title: cleanTitle, value: cleanValue },
+        {
+          id: `${Date.now()}`,
+          category,
+          title: cleanTitle,
+          value: cleanValue,
+          ...(category === 'Finanzas' ? { bank: cleanBank } : {}),
+          ...(category === 'Correos' ? { password: cleanPassword } : {}),
+        },
         ...current,
       ]);
-      setActiveFilter('Todos');
+      setActiveCategory('Todos');
     }
 
     setModalOpen(false);
   }
 
-  const formIsValid = title.trim().length > 0 && value.trim().length > 0;
+  const formIsValid =
+    title.trim().length > 0 &&
+    value.trim().length > 0 &&
+    (category !== 'Finanzas' || bank.trim().length > 0) &&
+    (category !== 'Correos' || password.trim().length > 0);
+
+  function changeFilter(filter: DataFilter) {
+    if (filter === activeCategory) return;
+
+    filterProgress.stopAnimation();
+    filterProgress.setValue(0);
+    setActiveCategory(filter);
+    Animated.timing(filterProgress, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }
 
   return (
     <SafeAreaView edges={['top']} style={styles.safeArea}>
-      <ScrollView
-        contentContainerStyle={styles.content}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}>
+      <Animated.View style={[styles.screenTransition, screenEntranceStyle]}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View>
             <Text style={styles.eyebrow}>TU INFORMACIÓN</Text>
@@ -131,13 +204,13 @@ export default function DataScreen() {
           horizontal
           showsHorizontalScrollIndicator={false}>
           {categories.map((filter) => {
-            const selected = filter === activeFilter;
+            const selected = filter === activeCategory;
             return (
               <Pressable
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}
                 key={filter}
-                onPress={() => setActiveFilter(filter)}
+                onPress={() => changeFilter(filter)}
                 style={[styles.filter, selected && styles.filterSelected]}>
                 <Text style={[styles.filterText, selected && styles.filterTextSelected]}>
                   {filter}
@@ -147,44 +220,65 @@ export default function DataScreen() {
           })}
         </ScrollView>
 
-        <View style={styles.listHeading}>
-          <Text style={styles.listTitle}>Tus datos</Text>
-          <Text style={styles.itemCount}>{visibleItems.length} elementos</Text>
-        </View>
-
-        {visibleItems.length > 0 ? (
-          visibleItems.map((item) => (
-            <View key={item.id} style={styles.dataCard}>
-              <View style={styles.cardContent}>
-                <View style={styles.dataCardTop}>
-                  <Text style={styles.dataCategory}>{item.category}</Text>
-                  <View style={styles.lockBadge}>
-                    <Text style={styles.lockText}>PROTEGIDO</Text>
-                  </View>
-                </View>
-                <Text style={styles.dataTitle}>{item.title}</Text>
-                <Text style={styles.dataValue}>{item.value}</Text>
-              </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Editar ${item.title}`}
-                onPress={() => openEditItem(item)}
-                style={({ pressed }) => [styles.editButton, pressed && styles.pressed]}>
-                <Text style={styles.editIcon}>✎</Text>
-              </Pressable>
-            </View>
-          ))
-        ) : (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>No hay fichas en esta categoría</Text>
-            <Text style={styles.emptyText}>Agrega un dato para tenerlo a la mano.</Text>
+        <Animated.View
+          style={[
+            styles.categoryContent,
+            {
+              opacity: filterProgress,
+              transform: [
+                {
+                  translateY: filterProgress.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [8, 0],
+                  }),
+                },
+              ],
+            },
+          ]}>
+          <View style={styles.listHeading}>
+            <Text style={styles.listTitle}>Tus datos</Text>
+            <Text style={styles.itemCount}>{visibleItems.length} elementos</Text>
           </View>
-        )}
+
+          {visibleItems.length > 0 ? (
+            visibleItems.map((item) => (
+              <View key={item.id} style={styles.dataCard}>
+                <View style={styles.cardContent}>
+                  <View style={styles.dataCardTop}>
+                    <Text style={styles.dataCategory}>{item.category}</Text>
+                    <View style={styles.lockBadge}>
+                      <Text style={styles.lockText}>PROTEGIDO</Text>
+                    </View>
+                  </View>
+                  <Text style={styles.dataTitle}>{item.title}</Text>
+                  {item.bank && <Text style={styles.dataValue}>{item.bank}</Text>}
+                  <Text style={styles.dataValue}>{item.value}</Text>
+                  {item.password && (
+                    <Text style={styles.dataValue}>Contraseña: ••••••••</Text>
+                  )}
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Editar ${item.title}`}
+                  onPress={() => openEditItem(item)}
+                  style={({ pressed }) => [styles.editButton, pressed && styles.pressed]}>
+                  <Text style={styles.editIcon}>✎</Text>
+                </Pressable>
+              </View>
+            ))
+          ) : (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No hay fichas en esta categoría</Text>
+              <Text style={styles.emptyText}>Agrega un dato para tenerlo a la mano.</Text>
+            </View>
+          )}
+        </Animated.View>
 
         <Text style={styles.demoNote}>
           Datos de ejemplo · CoreID te ayudará a guardarlos de forma segura.
         </Text>
-      </ScrollView>
+        </ScrollView>
+      </Animated.View>
 
       <Modal
         animationType="slide"
@@ -211,7 +305,10 @@ export default function DataScreen() {
                   accessibilityRole="radio"
                   accessibilityState={{ selected: category === option }}
                   key={option}
-                  onPress={() => setCategory(option)}
+                  onPress={() => {
+                    setCategory(option);
+                    if (option !== 'Correos') setPasswordVisible(false);
+                  }}
                   style={[
                     styles.categoryOption,
                     category === option && styles.categorySelected,
@@ -226,36 +323,150 @@ export default function DataScreen() {
                 </Pressable>
               ))}
             </View>
-            <Text style={styles.inputLabel}>Nombre del dato</Text>
+            <Text style={styles.inputLabel}>
+              {category === 'Finanzas' ? 'Nombre' : 'Nombre del dato'}
+            </Text>
             <TextInput
               onChangeText={setTitle}
-              placeholder="Ej. RFC, correo, acceso de casa"
-              placeholderTextColor="#9AA6A2"
+              placeholder={
+                category === 'Finanzas'
+                  ? 'Ej. Cuenta principal'
+                  : 'Ej. RFC, correo, acceso de casa'
+              }
+              placeholderTextColor={colors.muted}
               style={styles.input}
               value={title}
             />
-            <Text style={styles.inputLabel}>Información</Text>
+            {category === 'Finanzas' && (
+              <>
+                <Text style={styles.inputLabel}>Banco</Text>
+                <TextInput
+                  onChangeText={setBank}
+                  placeholder="Escribe el nombre del banco"
+                  placeholderTextColor={colors.muted}
+                  style={styles.input}
+                  value={bank}
+                />
+              </>
+            )}
+            <Text style={styles.inputLabel}>
+              {category === 'Finanzas'
+                ? 'CLABE Tarjeta o Cuenta'
+                : category === 'Correos'
+                  ? 'Correo'
+                  : 'Información'}
+            </Text>
             <TextInput
+              autoCapitalize={category === 'Correos' ? 'none' : 'sentences'}
+              keyboardType={category === 'Correos' ? 'email-address' : 'default'}
               onChangeText={setValue}
-              placeholder="Escribe el dato o una nota"
-              placeholderTextColor="#9AA6A2"
+              placeholder={
+                category === 'Finanzas'
+                  ? 'Escribe la CLABE, tarjeta o cuenta'
+                  : category === 'Correos'
+                    ? 'Escribe el correo'
+                    : 'Escribe el dato o una nota'
+              }
+              placeholderTextColor={colors.muted}
               style={styles.input}
               value={value}
             />
-            <Pressable
-              accessibilityRole="button"
-              disabled={!formIsValid}
-              onPress={saveItem}
-              style={({ pressed }) => [
-                styles.saveButton,
-                !formIsValid && styles.saveButtonDisabled,
-                pressed && formIsValid && styles.pressed,
-              ]}>
-              <Text style={styles.saveButtonText}>
-                {editingId ? 'Guardar cambios' : 'Guardar ficha'}
-              </Text>
-            </Pressable>
+            {category === 'Correos' && (
+              <>
+                <View style={styles.passwordLabelRow}>
+                  <Text style={[styles.inputLabel, styles.passwordLabel]}>Contraseña</Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={passwordVisible ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                    onPress={() => setPasswordVisible((visible) => !visible)}
+                    style={({ pressed }) => [styles.passwordToggle, pressed && styles.pressed]}>
+                    <Text style={styles.passwordToggleText}>
+                      {passwordVisible ? 'Ocultar' : 'Mostrar'}
+                    </Text>
+                  </Pressable>
+                </View>
+                <TextInput
+                  autoCapitalize="none"
+                  onChangeText={setPassword}
+                  placeholder="Escribe la contraseña"
+                  placeholderTextColor={colors.muted}
+                  secureTextEntry={!passwordVisible}
+                  style={styles.input}
+                  value={password}
+                />
+              </>
+            )}
+            <View style={styles.formActions}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={!formIsValid}
+                onPress={saveItem}
+                style={({ pressed }) => [
+                  styles.saveButton,
+                  styles.saveButtonInRow,
+                  !formIsValid && styles.saveButtonDisabled,
+                  pressed && formIsValid && styles.pressed,
+                ]}>
+                <Text
+                  style={[
+                    styles.saveButtonText,
+                    !formIsValid && styles.saveButtonTextDisabled,
+                  ]}>
+                  {editingId ? 'Guardar cambios' : 'Guardar ficha'}
+                </Text>
+              </Pressable>
+              {editingId && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Borrar ${title}`}
+                  onPress={requestDeleteItem}
+                  style={({ pressed }) => [
+                    styles.deleteFromEditButton,
+                    pressed && styles.pressed,
+                  ]}>
+                  <Text style={styles.deleteFromEditText}>Borrar</Text>
+                </Pressable>
+              )}
+            </View>
             <Text style={styles.modalFootnote}>Esta interfaz es una vista previa del producto.</Text>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        animationType="fade"
+        onRequestClose={cancelDeleteItem}
+        transparent
+        visible={itemToDelete !== null}>
+        <View style={styles.deleteBackdrop}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancelar eliminación"
+            onPress={cancelDeleteItem}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={styles.deleteSheet}>
+            <Text style={styles.modalEyebrow}>ELIMINAR FICHA</Text>
+            <Text style={styles.modalTitle}>¿Borrar este dato?</Text>
+            <Text style={styles.deleteMessage}>
+              {itemToDelete
+                ? `Se eliminará "${itemToDelete.title}" y no podrás recuperarlo.`
+                : ''}
+            </Text>
+            <View style={styles.deleteActions}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={cancelDeleteItem}
+                style={({ pressed }) => [styles.cancelDeleteButton, pressed && styles.pressed]}>
+                <Text style={styles.cancelDeleteText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={confirmDeleteItem}
+                style={({ pressed }) => [styles.confirmDeleteButton, pressed && styles.pressed]}>
+                <Text style={styles.confirmDeleteText}>Borrar dato</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>
@@ -263,10 +474,19 @@ export default function DataScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(colors: ThemeColors) {
+  const ink = colors.text;
+  const muted = colors.muted;
+  const accent = colors.accent;
+  const paper = colors.background;
+
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: paper,
+  },
+  screenTransition: {
+    flex: 1,
   },
   content: {
     paddingHorizontal: 22,
@@ -283,7 +503,7 @@ const styles = StyleSheet.create({
     marginBottom: 17,
   },
   eyebrow: {
-    color: green,
+    color: accent,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 1.15,
@@ -299,20 +519,20 @@ const styles = StyleSheet.create({
   addButton: {
     minHeight: 39,
     borderRadius: 11,
-    backgroundColor: green,
+    backgroundColor: accent,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
   },
   addButtonPlus: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
     fontSize: 19,
     lineHeight: 21,
     fontWeight: '400',
   },
   addButtonText: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
     fontSize: 12,
     fontWeight: '700',
   },
@@ -320,7 +540,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 14,
-    backgroundColor: '#E8F2ED',
+    backgroundColor: colors.surface,
     borderRadius: 15,
     marginBottom: 20,
   },
@@ -328,13 +548,13 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 11,
-    backgroundColor: '#D5E9DF',
+    backgroundColor: colors.raised,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 11,
   },
   introIconText: {
-    color: green,
+    color: accent,
     fontSize: 17,
     fontWeight: '800',
   },
@@ -347,7 +567,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   introText: {
-    color: '#62746B',
+    color: muted,
     fontSize: 10,
     lineHeight: 15,
     marginTop: 3,
@@ -358,29 +578,32 @@ const styles = StyleSheet.create({
   },
   filter: {
     borderWidth: 1,
-    borderColor: '#E1E8E4',
+    borderColor: colors.border,
     borderRadius: 18,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     paddingHorizontal: 13,
     paddingVertical: 8,
   },
   filterSelected: {
-    borderColor: ink,
-    backgroundColor: ink,
+    borderColor: accent,
+    backgroundColor: accent,
   },
   filterText: {
-    color: '#62716A',
+    color: muted,
     fontSize: 11,
     fontWeight: '600',
   },
   filterTextSelected: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
   },
   listHeading: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 11,
+  },
+  categoryContent: {
+    flexGrow: 1,
   },
   listTitle: {
     color: ink,
@@ -394,9 +617,9 @@ const styles = StyleSheet.create({
   dataCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: '#E9EEEB',
+    borderColor: colors.border,
     borderRadius: 14,
     padding: 13,
     marginBottom: 9,
@@ -411,18 +634,18 @@ const styles = StyleSheet.create({
     marginBottom: 7,
   },
   dataCategory: {
-    color: green,
+    color: accent,
     fontSize: 10,
     fontWeight: '700',
   },
   lockBadge: {
     borderRadius: 5,
-    backgroundColor: '#F1F5F2',
+    backgroundColor: colors.raised,
     paddingHorizontal: 6,
     paddingVertical: 4,
   },
   lockText: {
-    color: '#77857D',
+    color: muted,
     fontSize: 8,
     fontWeight: '700',
     letterSpacing: 0.6,
@@ -441,18 +664,18 @@ const styles = StyleSheet.create({
     width: 35,
     height: 35,
     borderRadius: 10,
-    backgroundColor: '#F4F7F5',
+    backgroundColor: colors.raised,
     alignItems: 'center',
     justifyContent: 'center',
     marginLeft: 10,
   },
   editIcon: {
-    color: green,
+    color: accent,
     fontSize: 19,
   },
   emptyState: {
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     borderRadius: 14,
     padding: 24,
   },
@@ -476,7 +699,55 @@ const styles = StyleSheet.create({
   modalBackdrop: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(12, 26, 34, 0.45)',
+    backgroundColor: colors.overlay,
+  },
+  deleteBackdrop: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    backgroundColor: colors.overlay,
+  },
+  deleteSheet: {
+    backgroundColor: paper,
+    borderRadius: 20,
+    padding: 22,
+  },
+  deleteMessage: {
+    color: muted,
+    fontSize: 13,
+    lineHeight: 19,
+    marginTop: -7,
+  },
+  deleteActions: {
+    flexDirection: 'row',
+    gap: 9,
+    marginTop: 22,
+  },
+  cancelDeleteButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 11,
+    backgroundColor: colors.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cancelDeleteText: {
+    color: ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  confirmDeleteButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 11,
+    backgroundColor: colors.deleteSurface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  confirmDeleteText: {
+    color: colors.deleteText,
+    fontSize: 13,
+    fontWeight: '700',
   },
   modalSheet: {
     backgroundColor: paper,
@@ -490,12 +761,12 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#D4DCDA',
+    backgroundColor: colors.surface,
     alignSelf: 'center',
     marginBottom: 20,
   },
   modalEyebrow: {
-    color: green,
+    color: accent,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 1,
@@ -513,6 +784,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginBottom: 7,
   },
+  passwordLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 7,
+  },
+  passwordLabel: {
+    marginBottom: 0,
+  },
+  passwordToggle: {
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  passwordToggleText: {
+    color: accent,
+    fontSize: 11,
+    fontWeight: '700',
+  },
   categoryOptions: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -521,15 +810,15 @@ const styles = StyleSheet.create({
   },
   categoryOption: {
     borderWidth: 1,
-    borderColor: '#DCE4E0',
+    borderColor: colors.border,
     borderRadius: 8,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
   categorySelected: {
-    borderColor: green,
-    backgroundColor: '#E6F2EE',
+    borderColor: accent,
+    backgroundColor: accent,
   },
   categoryOptionText: {
     color: muted,
@@ -537,14 +826,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   categoryTextSelected: {
-    color: green,
+    color: colors.onAccent,
   },
   input: {
     minHeight: 45,
     borderWidth: 1,
-    borderColor: '#E0E7E3',
+    borderColor: colors.border,
     borderRadius: 10,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     color: ink,
     fontSize: 13,
     paddingHorizontal: 12,
@@ -553,18 +842,42 @@ const styles = StyleSheet.create({
   saveButton: {
     minHeight: 47,
     borderRadius: 12,
-    backgroundColor: green,
+    backgroundColor: accent,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 2,
   },
-  saveButtonDisabled: {
-    backgroundColor: '#A8B9B2',
+  formActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
   },
-  saveButtonText: {
-    color: '#FFFFFF',
+  saveButtonInRow: {
+    flex: 1,
+  },
+  deleteFromEditButton: {
+    flex: 1,
+    minHeight: 47,
+    borderRadius: 12,
+    backgroundColor: colors.deleteSurface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  deleteFromEditText: {
+    color: colors.deleteText,
     fontSize: 13,
     fontWeight: '700',
+  },
+  saveButtonDisabled: {
+    backgroundColor: colors.disabledSurface,
+  },
+  saveButtonText: {
+    color: colors.onAccent,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  saveButtonTextDisabled: {
+    color: colors.disabledText,
   },
   modalFootnote: {
     color: muted,
@@ -576,4 +889,5 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.82,
   },
-});
+  });
+}

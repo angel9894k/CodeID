@@ -1,26 +1,125 @@
 import { Link } from 'expo-router';
-import { useState } from 'react';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { useMemo, useState } from 'react';
 import {
+  Animated,
+  Easing,
+  Image,
   Modal,
   Pressable,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-const ink = '#142B3A';
-const muted = '#71808B';
-const green = '#137C70';
-const paper = '#F5F7F6';
+import { AppColors, type ThemeColors } from '@/constants/theme';
+import { useAppTheme } from '@/contexts/app-theme-context';
+import { useDataItems } from '@/contexts/data-context';
+import { useUserProfile } from '@/contexts/user-profile-context';
+import { useScreenEntranceAnimation } from '@/hooks/use-screen-entrance-animation';
 
 const shareOptions = ['Nombre completo', 'RFC', 'CURP', 'Teléfono', 'Correo'];
+type ProfilePage = 'menu' | 'user' | 'settings' | 'info' | null;
 
 export default function HomeScreen() {
+  const { colorScheme, isTransitioning, preferenceError, setColorScheme } = useAppTheme();
+  const colors = AppColors[colorScheme];
+  const styles = useMemo(() => createStyles(colors), [colors]);
+  const screenEntranceStyle = useScreenEntranceAnimation();
+  const { items, setActiveCategory } = useDataItems();
+  const { userName, nameError, saveUserName } = useUserProfile();
   const [shareOpen, setShareOpen] = useState(false);
   const [selectedFields, setSelectedFields] = useState(['Nombre completo', 'RFC']);
   const [duration, setDuration] = useState('10 min');
+  const [profilePage, setProfilePage] = useState<ProfilePage>(null);
+  const [exportMessage, setExportMessage] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [profileProgress] = useState(() => new Animated.Value(1));
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const [nameMessage, setNameMessage] = useState('');
+  const [isSavingName, setIsSavingName] = useState(false);
+  const nameValue = nameDraft ?? userName;
+
+  function showProfilePage(page: Exclude<ProfilePage, null>) {
+    profileProgress.stopAnimation();
+    profileProgress.setValue(0);
+    setProfilePage(page);
+    Animated.timing(profileProgress, {
+      toValue: 1,
+      duration: 220,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }
+
+  async function saveProfileName() {
+    setNameMessage('');
+    setIsSavingName(true);
+    const saved = await saveUserName(nameValue);
+    setIsSavingName(false);
+    if (saved) {
+      setNameDraft(nameValue.trim());
+      setNameMessage('Nombre guardado.');
+    }
+  }
+
+  async function exportData() {
+    setExportMessage('');
+    setExportError('');
+
+    try {
+      const timestamp = new Date().toISOString();
+      const filename = `coreid-respaldo-${timestamp.slice(0, 10)}.json`;
+      const backup = JSON.stringify(
+        {
+          format: 'CoreID backup',
+          version: 1,
+          exportedAt: timestamp,
+          items,
+        },
+        null,
+        2,
+      );
+
+      if (Platform.OS === 'web') {
+        const fileUrl = URL.createObjectURL(
+          new Blob([backup], { type: 'application/json;charset=utf-8' }),
+        );
+        const link = document.createElement('a');
+        link.href = fileUrl;
+        link.download = filename;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+      } else {
+        if (!(await Sharing.isAvailableAsync())) {
+          throw new Error('La opción para compartir archivos no está disponible en este dispositivo.');
+        }
+
+        const file = new File(Paths.cache, filename);
+        file.create({ overwrite: true });
+        await file.write(backup);
+        await Sharing.shareAsync(file.uri, {
+          dialogTitle: 'Exportar datos de CoreID',
+          mimeType: 'application/json',
+          UTI: 'public.json',
+        });
+      }
+
+      setExportMessage('El archivo de respaldo está listo para guardar o compartir.');
+    } catch (error) {
+      console.error('No se pudieron exportar los datos.', error);
+      setExportError(
+        error instanceof Error ? error.message : 'No se pudieron exportar los datos.',
+      );
+    }
+  }
 
   function toggleField(field: string) {
     setSelectedFields((current) =>
@@ -30,22 +129,33 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <Animated.View style={[styles.screenTransition, screenEntranceStyle]}>
+        <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View style={styles.brand}>
-            <View style={styles.brandMark}>
-              <Text style={styles.brandMarkText}>C</Text>
-            </View>
+            <Image
+              resizeMode="contain"
+              source={require('@/assets/images/coreid-mark.png')}
+              style={styles.brandLogo}
+            />
             <Text style={styles.brandName}>CoreID</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Perfil de Alex" style={styles.avatar}>
-            <Text style={styles.avatarText}>A</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Abrir menú de usuario"
+            accessibilityState={{ expanded: profilePage !== null }}
+            onPress={() => setProfilePage('menu')}
+            style={styles.avatar}>
+            <View style={styles.menuIcon}>
+              <View style={styles.menuIconLine} />
+              <View style={styles.menuIconLine} />
+              <View style={styles.menuIconLine} />
+            </View>
           </Pressable>
         </View>
 
         <View style={styles.greeting}>
-          <Text style={styles.eyebrow}>TU ESPACIO PERSONAL</Text>
-          <Text style={styles.greetingTitle}>Hola, Alex</Text>
+          <Text style={styles.greetingTitle}>Hola, {userName}</Text>
           <Text style={styles.greetingSubtitle}>Tu información, siempre bajo tu control.</Text>
         </View>
 
@@ -89,60 +199,297 @@ export default function HomeScreen() {
             <Text style={styles.sectionSubtitle}>Todo lo importante, en un solo lugar.</Text>
           </View>
           <Link href="/explore" asChild>
-            <Pressable accessibilityRole="link" style={styles.seeAll}>
+            <Pressable
+              accessibilityRole="link"
+              onPress={() => setActiveCategory('Todos')}
+              style={styles.seeAll}>
               <Text style={styles.seeAllText}>Ver todas</Text>
               <Text style={styles.seeAllArrow}>›</Text>
             </Pressable>
           </Link>
         </View>
 
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryIcon}>
-            <Text style={styles.summaryIconText}>ID</Text>
-          </View>
-          <View style={styles.summaryInfo}>
-            <Text style={styles.summaryTitle}>Identidad personal</Text>
-            <Text style={styles.summaryDetail}>CURP · RFC · Identificación</Text>
-          </View>
-          <View style={styles.summaryCount}>
-            <Text style={styles.summaryCountText}>3</Text>
-          </View>
-        </View>
-        <View style={styles.summaryCard}>
-          <View style={[styles.summaryIcon, styles.bankIcon]}>
-            <Text style={[styles.summaryIconText, styles.bankIconText]}>$</Text>
-          </View>
-          <View style={styles.summaryInfo}>
-            <Text style={styles.summaryTitle}>Datos bancarios</Text>
-            <Text style={styles.summaryDetail}>CLABE · Cuenta</Text>
-          </View>
-          <View style={styles.summaryCount}>
-            <Text style={styles.summaryCountText}>2</Text>
-          </View>
-        </View>
-        <View style={styles.summaryCard}>
-          <View style={[styles.summaryIcon, styles.accessIcon]}>
-            <Text style={[styles.summaryIconText, styles.accessIconText]}>⌂</Text>
-          </View>
-          <View style={styles.summaryInfo}>
-            <Text style={styles.summaryTitle}>Accesos cotidianos</Text>
-            <Text style={styles.summaryDetail}>Casa · Vehículo</Text>
-          </View>
-          <View style={styles.summaryCount}>
-            <Text style={styles.summaryCountText}>2</Text>
-          </View>
-        </View>
+        <Link href="/explore" asChild>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Ver fichas de Identidad personal"
+            onPress={() => setActiveCategory('Identidad')}
+            style={styles.summaryCard}>
+            <View style={styles.summaryIcon}>
+              <Text style={styles.summaryIconText}>ID</Text>
+            </View>
+            <View style={styles.summaryInfo}>
+              <Text style={styles.summaryTitle}>Identidad personal</Text>
+              <Text style={styles.summaryDetail}>CURP · RFC · Identificación</Text>
+            </View>
+            <View style={styles.summaryCount}>
+              <Text style={styles.summaryCountText}>3</Text>
+            </View>
+          </Pressable>
+        </Link>
+        <Link href="/explore" asChild>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Ver fichas de Finanzas"
+            onPress={() => setActiveCategory('Finanzas')}
+            style={styles.summaryCard}>
+            <View style={[styles.summaryIcon, styles.bankIcon]}>
+              <Text style={[styles.summaryIconText, styles.bankIconText]}>$</Text>
+            </View>
+            <View style={styles.summaryInfo}>
+              <Text style={styles.summaryTitle}>Datos bancarios</Text>
+              <Text style={styles.summaryDetail}>CLABE · Cuenta</Text>
+            </View>
+            <View style={styles.summaryCount}>
+              <Text style={styles.summaryCountText}>2</Text>
+            </View>
+          </Pressable>
+        </Link>
+        <Link href="/explore" asChild>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel="Ver fichas de Accesos cotidianos"
+            onPress={() => setActiveCategory('Accesos')}
+            style={styles.summaryCard}>
+            <View style={[styles.summaryIcon, styles.accessIcon]}>
+              <Text style={[styles.summaryIconText, styles.accessIconText]}>⌂</Text>
+            </View>
+            <View style={styles.summaryInfo}>
+              <Text style={styles.summaryTitle}>Accesos cotidianos</Text>
+              <Text style={styles.summaryDetail}>Casa · Vehículo</Text>
+            </View>
+            <View style={styles.summaryCount}>
+              <Text style={styles.summaryCountText}>2</Text>
+            </View>
+          </Pressable>
+        </Link>
 
-        <View style={styles.privacyNote}>
-          <View style={styles.privacyIcon}>
-            <Text style={styles.privacyIconText}>✓</Text>
-          </View>
-          <Text style={styles.privacyText}>
-            <Text style={styles.privacyStrong}>Tus datos son tuyos. </Text>
-            Tú decides qué compartir y por cuánto tiempo.
-          </Text>
+        </ScrollView>
+      </Animated.View>
+
+      <Modal
+        animationType="fade"
+        onRequestClose={() => setProfilePage(null)}
+        transparent
+        visible={profilePage !== null}>
+        <View style={styles.profileBackdrop}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cerrar menú de usuario"
+            onPress={() => setProfilePage(null)}
+            style={StyleSheet.absoluteFill}
+          />
+          <Animated.View
+            style={[
+              styles.profilePanel,
+              {
+                opacity: profileProgress,
+                transform: [
+                  {
+                    translateX: profileProgress.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [10, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}>
+            {profilePage === 'menu' ? (
+              <>
+                <Text style={styles.profileMenuTitle}>Mi cuenta</Text>
+                {([
+                  ['user', 'Usuario'],
+                  ['settings', 'Configuración'],
+                  ['info', 'Información'],
+                ] as const).map(([page, label]) => (
+                  <Pressable
+                    accessibilityRole="button"
+                    key={page}
+                    onPress={() => {
+                      setExportMessage('');
+                      setExportError('');
+                      setNameMessage('');
+                      if (page === 'user') setNameDraft(userName);
+                      showProfilePage(page);
+                    }}
+                    style={({ pressed }) => [
+                      styles.profileMenuRow,
+                      pressed && styles.pressed,
+                    ]}>
+                    <Text style={styles.profileMenuText}>{label}</Text>
+                    <Text style={styles.profileMenuArrow}>›</Text>
+                  </Pressable>
+                ))}
+              </>
+            ) : (
+              <>
+                <View style={styles.profilePanelHeader}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Volver al menú"
+                    onPress={() => showProfilePage('menu')}
+                    style={styles.profileBackButton}>
+                    <Text style={styles.profileBackText}>‹</Text>
+                  </Pressable>
+                  <Text style={styles.profilePanelTitle}>
+                    {profilePage === 'user'
+                      ? 'Usuario'
+                      : profilePage === 'settings'
+                        ? 'Configuración'
+                        : 'Información'}
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Cerrar"
+                    onPress={() => setProfilePage(null)}
+                    style={styles.profileCloseButton}>
+                    <Text style={styles.profileCloseText}>×</Text>
+                  </Pressable>
+                </View>
+                <ScrollView
+                  contentContainerStyle={styles.profilePanelContent}
+                  showsVerticalScrollIndicator={false}>
+                  {profilePage === 'user' && (
+                    <View style={styles.userForm}>
+                      <Text style={styles.userFormLabel}>Nombre</Text>
+                      <TextInput
+                        accessibilityLabel="Tu nombre"
+                        autoCapitalize="words"
+                        autoComplete="name"
+                        maxLength={40}
+                        onChangeText={(name) => {
+                          setNameDraft(name);
+                          setNameMessage('');
+                        }}
+                        onSubmitEditing={() => void saveProfileName()}
+                        placeholder="Escribe tu nombre"
+                        placeholderTextColor={colors.muted}
+                        returnKeyType="done"
+                        style={styles.userNameInput}
+                        value={nameValue}
+                      />
+                      <Pressable
+                        accessibilityRole="button"
+                        disabled={!nameValue.trim() || isSavingName}
+                        onPress={() => void saveProfileName()}
+                        style={({ pressed }) => [
+                          styles.exportButton,
+                          (!nameValue.trim() || isSavingName) && styles.saveNameDisabled,
+                          pressed && !isSavingName && styles.pressed,
+                        ]}>
+                        <Text
+                          style={[
+                            styles.exportButtonText,
+                            (!nameValue.trim() || isSavingName) && styles.saveNameDisabledText,
+                          ]}>
+                          {isSavingName ? 'Guardando…' : 'Guardar nombre'}
+                        </Text>
+                      </Pressable>
+                      {nameError && (
+                        <Text accessibilityRole="alert" style={styles.feedbackError}>
+                          {nameError}
+                        </Text>
+                      )}
+                      {!!nameMessage && (
+                        <Text accessibilityRole="alert" style={styles.feedbackSuccess}>
+                          {nameMessage}
+                        </Text>
+                      )}
+                    </View>
+                  )}
+                  {profilePage === 'settings' && (
+                    <>
+                      <View style={styles.settingRow}>
+                        <View>
+                          <Text style={styles.settingTitle}>Modo</Text>
+                          <Text style={styles.settingDescription}>
+                            {colorScheme === 'dark' ? 'Oscuro' : 'Claro'}
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="switch"
+                          accessibilityLabel="Modo oscuro"
+                          accessibilityState={{
+                            checked: colorScheme === 'dark',
+                            disabled: isTransitioning,
+                          }}
+                          disabled={isTransitioning}
+                          onPress={() =>
+                            void setColorScheme(colorScheme === 'dark' ? 'light' : 'dark')
+                          }
+                          style={[
+                            styles.switchTrack,
+                            colorScheme === 'dark' && styles.switchTrackActive,
+                          ]}>
+                          <View style={styles.switchThumb} />
+                        </Pressable>
+                      </View>
+                      {preferenceError && (
+                        <Text accessibilityRole="alert" style={styles.feedbackError}>
+                          {preferenceError}
+                        </Text>
+                      )}
+                      <View style={styles.exportSection}>
+                        <Text style={styles.settingTitle}>Extraer datos</Text>
+                        <Text style={styles.settingDescription}>
+                          Crea un archivo para guardar o compartir tus fichas.
+                        </Text>
+                        <Text style={styles.sensitiveNotice}>
+                          El respaldo incluye información confidencial, como correos,
+                          contraseñas y datos financieros.
+                        </Text>
+                        <Text style={styles.sensitiveNotice}>
+                          Incluye las fichas de esta sesión; actualmente, la app no las conserva
+                          después de cerrarse.
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => void exportData()}
+                          style={({ pressed }) => [
+                            styles.exportButton,
+                            pressed && styles.pressed,
+                          ]}>
+                          <Text style={styles.exportButtonText}>Exportar datos</Text>
+                        </Pressable>
+                        {!!exportMessage && (
+                          <Text accessibilityRole="alert" style={styles.feedbackSuccess}>
+                            {exportMessage}
+                          </Text>
+                        )}
+                        {!!exportError && (
+                          <Text accessibilityRole="alert" style={styles.feedbackError}>
+                            {exportError}
+                          </Text>
+                        )}
+                      </View>
+                    </>
+                  )}
+                  {profilePage === 'info' && (
+                    <View style={styles.aboutContent}>
+                      <Text style={styles.aboutTitle}>Acerca de la aplicación</Text>
+                      <Text style={styles.aboutBody}>
+                        Esta aplicación está diseñada para facilitar la gestión y organización
+                        de datos de manera segura, práctica y sencilla. Nuestro objetivo es
+                        ofrecer una herramienta intuitiva que permita a los usuarios
+                        administrar su información de forma eficiente.
+                      </Text>
+                      <Text style={styles.aboutDevelopers}>Desarrolladores:</Text>
+                      <Text style={styles.aboutBody}>
+                        - Angel Gabriel Marquez Solis{'\n'}
+                        - Angel Raul Galindo Gamez{'\n'}
+                        - Jesus Martin Felix Arellano
+                      </Text>
+                      <Text style={styles.aboutCopyright}>
+                        © 2026. Todos los derechos reservados.
+                      </Text>
+                    </View>
+                  )}
+                </ScrollView>
+              </>
+            )}
+          </Animated.View>
         </View>
-      </ScrollView>
+      </Modal>
 
       <Modal
         animationType="slide"
@@ -216,10 +563,19 @@ export default function HomeScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+function createStyles(colors: ThemeColors) {
+  const ink = colors.text;
+  const muted = colors.muted;
+  const accent = colors.accent;
+  const paper = colors.background;
+
+  return StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: paper,
+  },
+  screenTransition: {
+    flex: 1,
   },
   content: {
     paddingHorizontal: 22,
@@ -239,18 +595,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 9,
   },
-  brandMark: {
+  brandLogo: {
     width: 32,
     height: 32,
     borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: ink,
-  },
-  brandMarkText: {
-    color: '#FFFFFF',
-    fontSize: 17,
-    fontWeight: '700',
   },
   brandName: {
     color: ink,
@@ -262,21 +610,26 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: '#DCEAE5',
+    backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: {
-    color: green,
-    fontSize: 15,
-    fontWeight: '700',
+  menuIcon: {
+    alignItems: 'center',
+    gap: 3,
+  },
+  menuIconLine: {
+    width: 16,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: accent,
   },
   greeting: {
     paddingTop: 16,
     paddingBottom: 20,
   },
   eyebrow: {
-    color: green,
+    color: accent,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 1.15,
@@ -297,7 +650,7 @@ const styles = StyleSheet.create({
   },
   shareCard: {
     minHeight: 222,
-    backgroundColor: ink,
+    backgroundColor: colors.darkSurface,
     borderRadius: 22,
     padding: 19,
     overflow: 'hidden',
@@ -311,7 +664,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#26414A',
+    backgroundColor: colors.deepSurface,
     borderRadius: 20,
     paddingHorizontal: 9,
     paddingVertical: 6,
@@ -321,16 +674,16 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#72D0AD',
+    backgroundColor: colors.darkText,
   },
   securePillText: {
-    color: '#C4DED7',
+    color: colors.darkMuted,
     fontSize: 8,
     fontWeight: '700',
     letterSpacing: 0.6,
   },
   shareTitle: {
-    color: '#FFFFFF',
+    color: colors.darkText,
     fontSize: 22,
     lineHeight: 27,
     fontWeight: '700',
@@ -338,7 +691,7 @@ const styles = StyleSheet.create({
     marginTop: 13,
   },
   shareDescription: {
-    color: '#C1CDD1',
+    color: colors.darkMuted,
     fontSize: 11,
     lineHeight: 16,
     marginTop: 6,
@@ -348,7 +701,7 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     marginTop: 13,
     borderRadius: 10,
-    backgroundColor: '#E8F4EF',
+    backgroundColor: colors.buttonSurface,
     paddingHorizontal: 11,
     paddingVertical: 9,
     flexDirection: 'row',
@@ -361,7 +714,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   shareButtonArrow: {
-    color: green,
+    color: accent,
     fontSize: 18,
     lineHeight: 18,
     fontWeight: '600',
@@ -376,7 +729,7 @@ const styles = StyleSheet.create({
     width: 70,
     height: 70,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.qrSurface,
     padding: 10,
     justifyContent: 'space-between',
   },
@@ -395,18 +748,18 @@ const styles = StyleSheet.create({
     width: 12,
     height: 12,
     borderWidth: 3,
-    borderColor: green,
+    borderColor: accent,
     borderRadius: 3,
   },
   qrCornerSmall: {
     width: 6,
     height: 6,
     borderRadius: 2,
-    backgroundColor: '#C3DDD3',
+    backgroundColor: colors.darkText,
     alignSelf: 'center',
   },
   qrCaption: {
-    color: '#BDD5CE',
+    color: colors.darkMuted,
     fontSize: 8,
     fontWeight: '700',
     letterSpacing: 1.2,
@@ -438,21 +791,21 @@ const styles = StyleSheet.create({
     paddingLeft: 8,
   },
   seeAllText: {
-    color: green,
+    color: accent,
     fontSize: 12,
     fontWeight: '700',
   },
   seeAllArrow: {
-    color: green,
+    color: accent,
     fontSize: 20,
     lineHeight: 20,
   },
   summaryCard: {
     minHeight: 69,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     borderRadius: 15,
     borderWidth: 1,
-    borderColor: '#E9EEEB',
+    borderColor: colors.border,
     paddingHorizontal: 12,
     marginBottom: 9,
     flexDirection: 'row',
@@ -462,27 +815,27 @@ const styles = StyleSheet.create({
     width: 39,
     height: 39,
     borderRadius: 12,
-    backgroundColor: '#E6F2EE',
+    backgroundColor: colors.raised,
     alignItems: 'center',
     justifyContent: 'center',
   },
   summaryIconText: {
-    color: green,
+    color: accent,
     fontSize: 12,
     fontWeight: '800',
   },
   bankIcon: {
-    backgroundColor: '#F6EFE3',
+    backgroundColor: colors.raised,
   },
   bankIconText: {
-    color: '#AC7A2B',
+    color: accent,
     fontSize: 17,
   },
   accessIcon: {
-    backgroundColor: '#EDF0F7',
+    backgroundColor: colors.raised,
   },
   accessIconText: {
-    color: '#66769A',
+    color: accent,
     fontSize: 21,
   },
   summaryInfo: {
@@ -503,51 +856,19 @@ const styles = StyleSheet.create({
     minWidth: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: '#F2F5F3',
+    backgroundColor: colors.raised,
     alignItems: 'center',
     justifyContent: 'center',
   },
   summaryCountText: {
-    color: '#62716A',
+    color: muted,
     fontSize: 11,
-    fontWeight: '700',
-  },
-  privacyNote: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#EAF3EF',
-    borderRadius: 13,
-    padding: 12,
-    marginTop: 8,
-  },
-  privacyIcon: {
-    width: 23,
-    height: 23,
-    borderRadius: 12,
-    backgroundColor: '#D2E8DD',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 9,
-  },
-  privacyIconText: {
-    color: green,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  privacyText: {
-    flex: 1,
-    color: '#53675F',
-    fontSize: 10,
-    lineHeight: 15,
-  },
-  privacyStrong: {
-    color: ink,
     fontWeight: '700',
   },
   modalBackdrop: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(12, 26, 34, 0.45)',
+    backgroundColor: colors.overlay,
   },
   modalSheet: {
     backgroundColor: paper,
@@ -561,12 +882,12 @@ const styles = StyleSheet.create({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: '#D4DCDA',
+    backgroundColor: colors.surface,
     alignSelf: 'center',
     marginBottom: 21,
   },
   modalEyebrow: {
-    color: green,
+    color: accent,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 1,
@@ -586,14 +907,14 @@ const styles = StyleSheet.create({
     marginBottom: 15,
   },
   fieldOptions: {
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     borderRadius: 14,
     paddingHorizontal: 14,
   },
   fieldOption: {
     minHeight: 46,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E7ECE9',
+    borderBottomColor: colors.divider,
     alignItems: 'center',
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -608,16 +929,16 @@ const styles = StyleSheet.create({
     height: 20,
     borderRadius: 6,
     borderWidth: 1,
-    borderColor: '#C8D2CD',
+    borderColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
   checkboxSelected: {
-    backgroundColor: green,
-    borderColor: green,
+    backgroundColor: accent,
+    borderColor: accent,
   },
   checkmark: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
     fontSize: 13,
     fontWeight: '700',
     lineHeight: 16,
@@ -635,16 +956,16 @@ const styles = StyleSheet.create({
   },
   durationOption: {
     borderWidth: 1,
-    borderColor: '#DCE4E0',
+    borderColor: colors.border,
     borderRadius: 9,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     minWidth: 70,
     alignItems: 'center',
     paddingVertical: 9,
   },
   durationSelected: {
-    borderColor: green,
-    backgroundColor: '#E6F2EE',
+    borderColor: accent,
+    backgroundColor: colors.raised,
   },
   durationText: {
     color: muted,
@@ -652,10 +973,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   durationTextSelected: {
-    color: green,
+    color: accent,
   },
   modalButton: {
-    backgroundColor: green,
+    backgroundColor: accent,
     borderRadius: 12,
     minHeight: 48,
     alignItems: 'center',
@@ -663,7 +984,7 @@ const styles = StyleSheet.create({
     marginTop: 19,
   },
   modalButtonText: {
-    color: '#FFFFFF',
+    color: colors.onAccent,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -674,7 +995,215 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 10,
   },
+  profileBackdrop: {
+    flex: 1,
+    alignItems: 'flex-end',
+    backgroundColor: colors.overlay,
+  },
+  profilePanel: {
+    width: '78%',
+    maxWidth: 330,
+    maxHeight: '82%',
+    marginTop: 62,
+    marginRight: 16,
+    borderRadius: 18,
+    backgroundColor: paper,
+    padding: 16,
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 18,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
+  },
+  profileMenuTitle: {
+    color: ink,
+    fontSize: 16,
+    fontWeight: '700',
+    marginBottom: 5,
+  },
+  profileMenuRow: {
+    minHeight: 48,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.divider,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  profileMenuText: {
+    color: ink,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  profileMenuArrow: {
+    color: muted,
+    fontSize: 21,
+    lineHeight: 24,
+  },
+  profilePanelHeader: {
+    minHeight: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  profileBackButton: {
+    width: 32,
+    height: 32,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  profileBackText: {
+    color: accent,
+    fontSize: 27,
+    lineHeight: 30,
+  },
+  profilePanelTitle: {
+    flex: 1,
+    color: ink,
+    fontSize: 16,
+    fontWeight: '700',
+    marginLeft: 4,
+  },
+  profileCloseButton: {
+    width: 32,
+    height: 32,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+  },
+  profileCloseText: {
+    color: muted,
+    fontSize: 24,
+    lineHeight: 28,
+  },
+  profilePanelContent: {
+    paddingTop: 10,
+    paddingBottom: 4,
+  },
+  userForm: {
+    gap: 8,
+  },
+  userFormLabel: {
+    color: ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  userNameInput: {
+    minHeight: 45,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    backgroundColor: colors.surface,
+    color: ink,
+    fontSize: 13,
+    paddingHorizontal: 12,
+  },
+  saveNameDisabled: {
+    backgroundColor: colors.disabledSurface,
+  },
+  saveNameDisabledText: {
+    color: muted,
+  },
+  settingRow: {
+    minHeight: 56,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.divider,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  settingTitle: {
+    color: ink,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  settingDescription: {
+    color: muted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 3,
+  },
+  switchTrack: {
+    width: 48,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.border,
+    paddingHorizontal: 3,
+    alignItems: 'flex-start',
+    justifyContent: 'center',
+  },
+  switchTrackActive: {
+    backgroundColor: accent,
+    alignItems: 'flex-end',
+  },
+  switchThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: paper,
+  },
+  exportSection: {
+    paddingTop: 15,
+  },
+  sensitiveNotice: {
+    color: muted,
+    fontSize: 10,
+    lineHeight: 15,
+    marginTop: 9,
+  },
+  exportButton: {
+    minHeight: 43,
+    borderRadius: 11,
+    backgroundColor: accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 13,
+  },
+  exportButtonText: {
+    color: colors.onAccent,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  feedbackSuccess: {
+    color: muted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 9,
+  },
+  feedbackError: {
+    color: ink,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 8,
+  },
+  aboutContent: {
+    paddingBottom: 6,
+  },
+  aboutTitle: {
+    color: ink,
+    fontSize: 17,
+    lineHeight: 23,
+    fontWeight: '700',
+    marginBottom: 9,
+  },
+  aboutBody: {
+    color: ink,
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  aboutDevelopers: {
+    color: ink,
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 14,
+    marginBottom: 6,
+  },
+  aboutCopyright: {
+    color: muted,
+    fontSize: 11,
+    lineHeight: 16,
+    marginTop: 14,
+  },
   pressed: {
     opacity: 0.82,
   },
-});
+  });
+}

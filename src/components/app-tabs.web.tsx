@@ -7,9 +7,10 @@ import {
   TabListProps,
 } from 'expo-router/ui';
 import { SymbolView } from 'expo-symbols';
-import { Pressable, useColorScheme, View, StyleSheet } from 'react-native';
+import { Pressable, View, StyleSheet } from 'react-native';
 
 import { Colors, MaxContentWidth, Spacing } from '@/constants/theme';
+import { useAppTheme } from '@/contexts/app-theme-context';
 
 import { ExternalLink } from './external-link';
 import { ThemedText } from './themed-text';
@@ -48,8 +49,8 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
 }
 
 export function CustomTabList(props: TabListProps) {
-  const scheme = useColorScheme();
-  const colors = Colors[scheme === 'dark' ? 'dark' : 'light'];
+  const { colorScheme } = useAppTheme();
+  const colors = Colors[colorScheme];
 
   return (
     <View {...props} style={styles.tabListContainer}>
